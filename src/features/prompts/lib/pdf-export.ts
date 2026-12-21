@@ -9,7 +9,28 @@ import { AI_GENERATED_FOOTER, AI_GENERATED_KEYWORD, AI_GENERATED_SUBJECT } from 
 
 const MARGIN = 18; // mm
 const LINE_HEIGHT = 5.2; // mm
-const FONT = { body: 10, h1: 16, h2: 13, h3: 11 } as const;
+const FONT = { body: 10, code: 9, h1: 16, h2: 13, h3: 11 } as const;
+
+/** An open fenced code block: the fence character and how many of it opened the block. */
+type Fence = { char: "`" | "~"; length: number };
+
+/**
+ * The fence a line opens, as in CommonMark: up to three spaces, then at least three backticks or tildes. After
+ * backticks, the info string (`bash`, `text`) must not contain a backtick, otherwise the line is inline code.
+ */
+function openingFence(line: string): Fence | undefined {
+  const match = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+  if (!match) return undefined;
+  const char = match[1][0] as Fence["char"];
+  if (char === "`" && match[2].includes("`")) return undefined;
+  return { char, length: match[1].length };
+}
+
+/** A fence closes only with the same character, at least as many of it, and nothing after it but spaces. */
+function closesFence(line: string, fence: Fence): boolean {
+  const match = /^ {0,3}(`{3,}|~{3,})[ \t]*$/.exec(line);
+  return match !== null && match[1][0] === fence.char && match[1].length >= fence.length;
+}
 
 export function markdownToPdf(title: string, markdown: string): jsPDF {
   const doc = new jsPDF({ unit: "mm", format: "a4" });
@@ -56,10 +77,33 @@ export function markdownToPdf(title: string, markdown: string): jsPDF {
     }
   }
 
+  // Code is set as written, in a monospace font: a `# comment` in a shell example is not a heading, and `-`, `**`
+  // or backticks in code are part of it. A blank line inside the block keeps its full height.
+  function codeLine(text: string) {
+    doc.setFont("courier", "normal");
+    doc.setFontSize(FONT.code);
+    const lines = text.trim() === "" ? [""] : (doc.splitTextToSize(text, contentWidth) as string[]);
+    for (const line of lines) {
+      ensureSpace(LINE_HEIGHT);
+      if (line !== "") doc.text(line, MARGIN, y);
+      y += LINE_HEIGHT;
+    }
+  }
+
   heading(title, FONT.h1, 4);
 
+  // The block that is open, if any. An unclosed fence runs to the end of the prompt, as in CommonMark.
+  let fence: Fence | undefined;
   for (const raw of markdown.split("\n")) {
     const line = raw.replace(/\r$/, "");
+    if (fence) {
+      if (closesFence(line, fence)) fence = undefined;
+      else codeLine(line);
+      continue;
+    }
+    fence = openingFence(line);
+    if (fence) continue;
+
     if (line.trim() === "") {
       y += LINE_HEIGHT * 0.5;
       continue;
